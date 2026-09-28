@@ -18,7 +18,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from client_save_load import load_clients, save_clients
 from distribution.feed_functions import get_client_feed
-from save_load import load_platform, save_platform
+from save_load import load_platform, save_platform, platform_lock
 
 from price_engine.price_ladder import set_price, nearest_ladder_price
 from event_functions import touch_event, add_selection, create_market, create_event
@@ -340,7 +340,7 @@ def admin_change_price(
     _: bool = Depends(get_authenticated_admin),
 ):
 
-    with sequence_lock:
+    with platform_lock:
         platform = load_platform()
 
         event = next(
@@ -455,198 +455,201 @@ def admin_add_market(
     request: AdminAddMarketRequest,
     _: bool = Depends(get_authenticated_admin),
 ):
-    platform = load_platform()
+    with platform_lock:
+        platform = load_platform()
 
-    event = next(
-        (
-            event
-            for event in platform
-            if event.get("id") == request.event_id
-        ),
-        None,
-    )
-
-    if event is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Event not found.",
+        event = next(
+            (
+                event
+                for event in platform
+                if event.get("id") == request.event_id
+            ),
+            None,
         )
 
-    market = create_market(
-        event,
-        request.market_name,
-    )
+        if event is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Event not found.",
+            )
 
-    touch_event(
-        event,
-        change_type="market_created",
-        details={
+        market = create_market(
+            event,
+            request.market_name,
+        )
+
+        touch_event(
+            event,
+            change_type="market_created",
+            details={
+                "market_id": market.get("id"),
+                "market_name": market.get("name"),
+            },
+        )
+
+        save_platform(platform)
+
+        return {
+            "ok": True,
+            "event_id": event.get("id"),
             "market_id": market.get("id"),
-            "market_name": market.get("name"),
-        },
-    )
-
-    save_platform(platform)
-
-    return {
-        "ok": True,
-        "event_id": event.get("id"),
-        "market_id": market.get("id"),
-        "market": market,
-    }
+            "market": market,
+        }
 
 @app.post("/internal/admin/selection")
 def admin_add_selection(
     request: AdminAddSelectionRequest,
     _: bool = Depends(get_authenticated_admin),
 ):
-    platform = load_platform()
+    with platform_lock:
+        platform = load_platform()
 
-    event = next(
-        (
-            event
-            for event in platform
-            if event.get("id") == request.event_id
-        ),
-        None,
-    )
-
-    if event is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Event not found.",
+        event = next(
+            (
+                event
+                for event in platform
+                if event.get("id") == request.event_id
+            ),
+            None,
         )
 
-    market = next(
-        (
-            market
-            for market in event.get("markets", [])
-            if market.get("id") == request.market_id
-        ),
-        None,
-    )
-
-    if market is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Market not found.",
-        )
-
-    if request.decimal_price is not None:
-        price_top, price_bottom = nearest_ladder_price(
-            request.decimal_price
-        )
-    else:
-        if request.price_top is None or request.price_bottom is None:
+        if event is None:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Provide decimal_price or price_top/price_bottom",
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Event not found.",
             )
 
-        price_top = request.price_top
-        price_bottom = request.price_bottom
+        market = next(
+            (
+                market
+                for market in event.get("markets", [])
+                if market.get("id") == request.market_id
+            ),
+            None,
+        )
 
-    selection = add_selection(
-        market,
-        request.selection_name,
-        [
-            price_top,
-            price_bottom,
-        ],
-    )
+        if market is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Market not found.",
+            )
 
-    touch_event(
-        event,
-        change_type="selection_added",
-        details={
+        if request.decimal_price is not None:
+            price_top, price_bottom = nearest_ladder_price(
+                request.decimal_price
+            )
+        else:
+            if request.price_top is None or request.price_bottom is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Provide decimal_price or price_top/price_bottom",
+                )
+
+            price_top = request.price_top
+            price_bottom = request.price_bottom
+
+        selection = add_selection(
+            market,
+            request.selection_name,
+            [
+                price_top,
+                price_bottom,
+            ],
+        )
+
+        touch_event(
+            event,
+            change_type="selection_added",
+            details={
+                "market_id": market.get("id"),
+                "selection_id": selection.get("id"),
+                "selection_name": selection.get("name"),
+            },
+        )
+
+        save_platform(platform)
+
+        return {
+            "ok": True,
+            "event_id": event.get("id"),
             "market_id": market.get("id"),
-            "selection_id": selection.get("id"),
-            "selection_name": selection.get("name"),
-        },
-    )
-
-    save_platform(platform)
-
-    return {
-        "ok": True,
-        "event_id": event.get("id"),
-        "market_id": market.get("id"),
-        "selection": selection,
-    }
+            "selection": selection,
+        }
 
 @app.post("/internal/admin/selection-details")
 def admin_selection_details(
     request: AdminSelectionDetailsRequest,
     _: bool = Depends(get_authenticated_admin),
-):
-    platform = load_platform()
+):  
+    with platform_lock:
+        platform = load_platform()
 
-    event = next(
-        (
-            event
-            for event in platform
-            if event.get("id") == request.event_id
-        ),
-        None,
-    )
-
-    if event is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Event not found.",
+        event = next(
+            (
+                event
+                for event in platform
+                if event.get("id") == request.event_id
+            ),
+            None,
         )
 
-    market = next(
-        (
-            market
-            for market in event.get("markets", [])
-            if market.get("id") == request.market_id
-        ),
-        None,
-    )
+        if event is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Event not found.",
+            )
 
-    if market is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Market not found.",
+        market = next(
+            (
+                market
+                for market in event.get("markets", [])
+                if market.get("id") == request.market_id
+            ),
+            None,
         )
 
-    selection = next(
-        (
-            selection
-            for selection in market.get("selections", [])
-            if selection.get("id") == request.selection_id
-        ),
-        None,
-    )
+        if market is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Market not found.",
+            )
 
-    if selection is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Selection not found.",
+        selection = next(
+            (
+                selection
+                for selection in market.get("selections", [])
+                if selection.get("id") == request.selection_id
+            ),
+            None,
         )
 
-    selection["name"] = request.selection_name
+        if selection is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Selection not found.",
+            )
 
-    touch_event(
-        event,
-        change_type="selection_details_updated",
-        details={
+        selection["name"] = request.selection_name
+
+        touch_event(
+            event,
+            change_type="selection_details_updated",
+            details={
+                "market_id": market.get("id"),
+                "selection_id": selection.get("id"),
+                "selection_name": selection.get("name"),
+            },
+        )
+
+        save_platform(platform)
+
+        return {
+            "ok": True,
+            "event_id": event.get("id"),
             "market_id": market.get("id"),
             "selection_id": selection.get("id"),
             "selection_name": selection.get("name"),
-        },
-    )
-
-    save_platform(platform)
-
-    return {
-        "ok": True,
-        "event_id": event.get("id"),
-        "market_id": market.get("id"),
-        "selection_id": selection.get("id"),
-        "selection_name": selection.get("name"),
-    }
+        }
 
 @app.post("/internal/admin/selection-state")
 def admin_selection_state(
@@ -746,37 +749,38 @@ def admin_add_event(
     request: AdminAddEventRequest,
     _: bool = Depends(get_authenticated_admin),
 ):
-    platform = load_platform()
+    with platform_lock:
+        platform = load_platform()
 
-    event = create_event(
-        request.category,
-        request.event_class,
-        request.event_type,
-        request.event_name,
-    )
+        event = create_event(
+            request.category,
+            request.event_class,
+            request.event_type,
+            request.event_name,
+        )
 
-    event["start_time"] = request.start_time
-    event["suspend_mode"] = request.suspend_mode
-    event["event_format"] = request.event_format
-    event["active"] = True
+        event["start_time"] = request.start_time
+        event["suspend_mode"] = request.suspend_mode
+        event["event_format"] = request.event_format
+        event["active"] = True
 
-    platform.append(event)
+        platform.append(event)
 
-    touch_event(
-        event,
-        change_type="event_created",
-        details={
-            "event_name": event.get("event_name"),
-        },
-    )
+        touch_event(
+            event,
+            change_type="event_created",
+            details={
+                "event_name": event.get("event_name"),
+            },
+        )
 
-    save_platform(platform)
+        save_platform(platform)
 
-    return {
-        "ok": True,
-        "event_id": event.get("id"),
-        "event": event,
-    }
+        return {
+            "ok": True,
+            "event_id": event.get("id"),
+            "event": event,
+        }
 
 class AdminEventStateRequest(BaseModel):
     event_id: str
@@ -915,72 +919,73 @@ class AdminMarketStateRequest(BaseModel):
 def admin_market_state(
     request: AdminMarketStateRequest,
     _: bool = Depends(get_authenticated_admin),
-):
-    platform = load_platform()
+):  
+    with platform_lock:
+        platform = load_platform()
 
-    event = next(
-        (
-            event
-            for event in platform
-            if event.get("id") == request.event_id
-        ),
-        None,
-    )
-
-    if event is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Event not found.",
+        event = next(
+            (
+                event
+                for event in platform
+                if event.get("id") == request.event_id
+            ),
+            None,
         )
 
-    market = next(
-        (
-            market
-            for market in event.get("markets", [])
-            if market.get("id") == request.market_id
-        ),
-        None,
-    )
+        if event is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Event not found.",
+            )
 
-    if market is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Market not found.",
+        market = next(
+            (
+                market
+                for market in event.get("markets", [])
+                if market.get("id") == request.market_id
+            ),
+            None,
         )
 
-    old_status = market.get("status", "ACTIVE")
-    old_displayed = market.get("displayed", True)
+        if market is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Market not found.",
+            )
 
-    if request.status is not None:
-        market["status"] = request.status
+        old_status = market.get("status", "ACTIVE")
+        old_displayed = market.get("displayed", True)
 
-    if request.displayed is not None:
-        market["displayed"] = request.displayed
+        if request.status is not None:
+            market["status"] = request.status
 
-    touch_event(
-        event,
-        change_type="market_state_change",
-        details={
+        if request.displayed is not None:
+            market["displayed"] = request.displayed
+
+        touch_event(
+            event,
+            change_type="market_state_change",
+            details={
+                "market_id": market.get("id"),
+                "market_name": market.get("name"),
+                "old_status": old_status,
+                "new_status": market.get("status"),
+                "old_displayed": old_displayed,
+                "new_displayed": market.get("displayed", True),
+            },
+        )
+
+        save_platform(platform)
+
+        return {
+            "status": "updated",
+            "event_id": event.get("id"),
             "market_id": market.get("id"),
             "market_name": market.get("name"),
-            "old_status": old_status,
-            "new_status": market.get("status"),
-            "old_displayed": old_displayed,
-            "new_displayed": market.get("displayed", True),
-        },
-    )
-
-    save_platform(platform)
-
-    return {
-        "status": "updated",
-        "event_id": event.get("id"),
-        "market_id": market.get("id"),
-        "market_name": market.get("name"),
-        "market_status": market.get("status"),
-        "version": event.get("version"),
-        "change_id": event.get("change_id"),
-    }
+            "market_status": market.get("status"),
+            "version": event.get("version"),
+            "change_id": event.get("change_id"),
+        }
 
 class AdminEventPublishRequest(BaseModel):
     event_id: str
